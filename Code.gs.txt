@@ -1,0 +1,164 @@
+/**
+ * Bho Bho — Google Apps Script backend (একটাই backend, ৩টা app: customer / rider / owner)
+ * সেটআপ (একবার):
+ * 1) script.google.com-এ নতুন project "Bho Bho Backend" বানিয়ে এই code paste করুন
+ *    (অথবা loader.gs.txt-এর loader বসিয়ে GitHub থেকে Code.gs.txt টানুন, তারপর refreshCode() Run করুন)।
+ * 2) function list থেকে setup বেছে Run করুন (permission চাইলে Allow)। নিজে Google Sheet বানিয়ে নেবে।
+ * 3) Deploy > New deployment > Web app | Execute as: Me | Who has access: Anyone
+ * 4) পাওয়া Web app URL-টা config.js-এর API_URL-এ বসান।
+ * মালিক PIN: কোনো default নেই — owner app-এ প্রথমবার ঢুকলে মালিক নিজে PIN সেট করবেন (hash হয়ে থাকে)।
+ * Rider PIN-ও hash (salt+SHA-256) হয়ে থাকে, sheet-এ আসল PIN থাকে না।
+ */
+var TZ='Asia/Dhaka';
+var HEADERS={
+ Parcels:['id','code','created','senderName','senderPhone','senderAddress','receiverName','receiverPhone','receiverAddress','area','weight','item','note','cod','charge','codFee','total','status','riderId','riderRate','credited','pickupLat','pickupLng','deliveryLat','deliveryLng'],
+ Riders:['id','name','gmail','phone','pinHash','salt','active','lat','lng','locUpdated','created'],
+ Events:['id','parcelId','status','time','by'],
+ Payouts:['id','riderId','amount','time','note'],
+ Settings:['key','value']};
+var AREAS={'titas':'তিতাস/দাউদকান্দি','cumilla':'কুমিল্লা','dhaka':'ঢাকা','outside':'ঢাকার বাইরে'};
+var DEFAULT_RATES={titas:50,cumilla:80,dhaka:130,outside:150,extraKg:30,codPercent:1};
+var STATUSES=['বুকিং হয়েছে','পিকআপ হয়েছে','হাবে আছে','ডেলিভারিতে বের হয়েছে','ডেলিভারি হয়েছে','ফেরত এসেছে','বাতিল'];
+
+function ss_(){var p=PropertiesService.getScriptProperties(),id=p.getProperty('SHEET_ID');
+ if(id){try{return SpreadsheetApp.openById(id);}catch(e){}}
+ var s=SpreadsheetApp.create('Bho Bho Data');p.setProperty('SHEET_ID',s.getId());return s;}
+function ensure_(){var ss=ss_();Object.keys(HEADERS).forEach(function(n){var sh=ss.getSheetByName(n);
+ if(!sh)sh=ss.insertSheet(n);
+ if(sh.getLastRow()===0){sh.appendRow(HEADERS[n]);sh.getRange(1,1,1,HEADERS[n].length).setFontWeight('bold');sh.setFrozenRows(1);}
+ else{var head=sh.getRange(1,1,1,Math.max(1,sh.getLastColumn())).getValues()[0].map(String);
+  HEADERS[n].forEach(function(h){if(head.indexOf(h)<0){sh.getRange(1,sh.getLastColumn()+1).setValue(h);head.push(h);}});}});
+ var f=ss.getSheets()[0];if(f.getName()==='Sheet1'&&ss.getSheets().length>1)ss.deleteSheet(f);}
+function setup(){ensure_();return 'Bho Bho ready: '+ss_().getUrl();}
+function sheet_(n){ensure_();return ss_().getSheetByName(n);}
+function rows_(n){var sh=sheet_(n),v=sh.getDataRange().getValues(),out=[];
+ for(var i=1;i<v.length;i++){var o={_row:i+1};v[0].forEach(function(h,j){o[h]=v[i][j];});out.push(o);}return out;}
+function setCell_(n,row,field,val){var sh=sheet_(n),head=sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0];
+ var c=head.indexOf(field)+1;if(c>0)sh.getRange(row,c).setValue(val);}
+function now_(){return Utilities.formatDate(new Date(),TZ,'yyyy-MM-dd HH:mm:ss');}
+function hash_(salt,pin){var b=Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,salt+'|'+String(pin));
+ return b.map(function(x){return ('0'+(x&255).toString(16)).slice(-2);}).join('');}
+function setting_(k){var r=rows_('Settings').filter(function(x){return x.key===k;});return r.length?String(r[0].value):'';}
+function setSetting_(k,v){var r=rows_('Settings').filter(function(x){return x.key===k;});
+ if(r.length)setCell_('Settings',r[0]._row,'value',v);else sheet_('Settings').appendRow([k,v]);}
+function rates_(){var out={},saved={};try{saved=JSON.parse(setting_('rates')||'{}');}catch(e){}
+ Object.keys(DEFAULT_RATES).forEach(function(k){out[k]=Number(saved[k])>=0&&saved[k]!==undefined?Number(saved[k]):DEFAULT_RATES[k];});return out;}
+function charge_(area,weight,cod){var r=rates_(),base=r[area]||r.outside;
+ var extra=Math.max(0,Math.ceil(Number(weight)||1)-1)*r.extraKg;
+ var fee=Math.round((Number(cod)||0)*r.codPercent/100);
+ return{charge:base+extra,codFee:fee,total:base+extra+fee+(Number(cod)||0)};}
+function ownerOk_(pin){var h=setting_('ownerPinHash'),s=setting_('ownerSalt');
+ return !!h&&hash_(s,pin)===h;}
+function riderByGmail_(g){g=String(g||'').trim().toLowerCase();
+ return rows_('Riders').filter(function(r){return String(r.gmail).toLowerCase()===g;})[0]||null;}
+function riderOk_(g,pin){var r=riderByGmail_(g);
+ if(!r||String(r.active)!=='yes')return null;
+ return hash_(String(r.salt),pin)===String(r.pinHash)?r:null;}
+function parcelOut_(p,full){var o={id:String(p.id),code:String(p.code),created:String(p.created),
+ area:String(p.area),areaName:AREAS[p.area]||String(p.area),weight:Number(p.weight)||0,
+ cod:Number(p.cod)||0,charge:Number(p.charge)||0,codFee:Number(p.codFee)||0,total:Number(p.total)||0,
+ status:String(p.status),riderId:String(p.riderId||''),riderRate:Number(p.riderRate)||0};
+ if(full){['senderName','senderPhone','senderAddress','receiverName','receiverPhone','receiverAddress','item','note'].forEach(function(k){o[k]=String(p[k]||'');});
+  o.pickupLat=p.pickupLat;o.pickupLng=p.pickupLng;o.deliveryLat=p.deliveryLat;o.deliveryLng=p.deliveryLng;}
+ return o;}
+function eventsFor_(id){return rows_('Events').filter(function(e){return String(e.parcelId)===String(id);})
+ .map(function(e){return{status:String(e.status),time:String(e.time)};});}
+function riderOut_(r){return{id:String(r.id),name:String(r.name),gmail:String(r.gmail),phone:String(r.phone||''),
+ active:String(r.active),lat:r.lat,lng:r.lng,locUpdated:String(r.locUpdated||'')};}
+function earnings_(riderId){var list=rows_('Parcels').filter(function(p){return String(p.riderId)===String(riderId)&&String(p.credited)==='yes';})
+ .map(function(p){return{code:String(p.code),amount:Number(p.riderRate)||0,created:String(p.created),areaName:AREAS[p.area]||''};});
+ var earned=list.reduce(function(s,x){return s+x.amount;},0);
+ var paid=rows_('Payouts').filter(function(x){return String(x.riderId)===String(riderId);})
+  .reduce(function(s,x){return s+(Number(x.amount)||0);},0);
+ return{history:list,earned:earned,paid:paid,balance:earned-paid};}
+function addEvent_(parcelId,status,by){sheet_('Events').appendRow([Utilities.getUuid(),parcelId,status,now_(),by||'']);}
+function setStatus_(p,status,by){setCell_('Parcels',p._row,'status',status);addEvent_(p.id,status,by);
+ if(status==='ডেলিভারি হয়েছে'&&String(p.credited)!=='yes'&&p.riderId)setCell_('Parcels',p._row,'credited','yes');}
+function json_(o){return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);}
+function err_(m){return json_({ok:false,message:m});}
+
+function doGet(e){try{ensure_();var a=e&&e.parameter?e.parameter.action:'';
+ if(a==='rates')return json_({ok:true,rates:rates_(),areas:AREAS});
+ if(a==='ownerStatus')return json_({ok:true,pinSet:!!setting_('ownerPinHash')});
+ return json_({ok:true,app:'Bho Bho'});}catch(err){return err_(String(err));}}
+
+function doPost(e){var lock=LockService.getScriptLock();lock.waitLock(20000);
+ try{ensure_();var b=JSON.parse(e.postData.contents||'{}'),a=b.action;
+
+ /* ---------- Customer ---------- */
+ if(a==='book'){var req=['senderName','senderPhone','senderAddress','receiverName','receiverPhone','receiverAddress'];
+  for(var i=0;i<req.length;i++)if(!String(b[req[i]]||'').trim())return err_('সব ঘর পূরণ করুন');
+  if(!AREAS[b.area])return err_('এলাকা ঠিক নয়');
+  var c=charge_(b.area,b.weight,b.cod),id=Utilities.getUuid();
+  var code='BB-'+Utilities.getUuid().replace(/-/g,'').slice(0,8).toUpperCase();
+  sheet_('Parcels').appendRow([id,code,now_(),b.senderName,b.senderPhone,b.senderAddress,b.receiverName,
+   b.receiverPhone,b.receiverAddress,b.area,Number(b.weight)||1,String(b.item||''),String(b.note||''),
+   Number(b.cod)||0,c.charge,c.codFee,c.total,'বুকিং হয়েছে','',0,'no',
+   b.pickupLat||'',b.pickupLng||'',b.deliveryLat||'',b.deliveryLng||'']);
+  addEvent_(id,'বুকিং হয়েছে','customer');
+  return json_({ok:true,code:code,charge:c.charge,codFee:c.codFee,total:c.total});}
+ if(a==='track'){var p=rows_('Parcels').filter(function(x){return String(x.code).toUpperCase()===String(b.code||'').trim().toUpperCase();})[0];
+  if(!p)return err_('এই ট্র্যাকিং নম্বরে পার্সেল পাওয়া যায়নি');
+  var out=parcelOut_(p,false);out.events=eventsFor_(p.id);
+  var r=rows_('Riders').filter(function(x){return String(x.id)===String(p.riderId);})[0];
+  if(r){out.riderName=String(r.name).split(' ')[0];out.riderPhone=String(r.phone||'');
+   if(p.status==='ডেলিভারিতে বের হয়েছে'){out.riderLat=r.lat;out.riderLng=r.lng;out.riderLocUpdated=String(r.locUpdated||'');}}
+  out.receiverName=String(p.receiverName||'').split(' ')[0]+' ***';
+  return json_({ok:true,parcel:out});}
+
+ /* ---------- Rider ---------- */
+ if(a==='riderLogin'||a==='riderData'||a==='riderStatus'||a==='riderLocation'){
+  var rider=riderOk_(b.gmail,b.pin);if(!rider)return err_('Gmail বা PIN ঠিক নয়, অথবা মালিক এখনো register করেননি');
+  if(a==='riderLocation'){if(b.lat&&b.lng){setCell_('Riders',rider._row,'lat',Number(b.lat));
+    setCell_('Riders',rider._row,'lng',Number(b.lng));setCell_('Riders',rider._row,'locUpdated',now_());}
+   return json_({ok:true});}
+  if(a==='riderStatus'){var rp=rows_('Parcels').filter(function(x){return String(x.id)===String(b.parcelId)&&String(x.riderId)===String(rider.id);})[0];
+   if(!rp)return err_('পার্সেলটি আপনার কাছে নেই');
+   if(['পিকআপ হয়েছে','হাবে আছে','ডেলিভারিতে বের হয়েছে','ডেলিভারি হয়েছে','ফেরত এসেছে'].indexOf(b.status)<0)return err_('অবস্থা ঠিক নয়');
+   setStatus_(rp,b.status,'rider:'+rider.gmail);}
+  var mine=rows_('Parcels').filter(function(x){return String(x.riderId)===String(rider.id);})
+   .map(function(x){var o=parcelOut_(x,true);o.events=eventsFor_(x.id);return o;}).reverse();
+  return json_({ok:true,rider:riderOut_(rider),parcels:mine,earnings:earnings_(rider.id)});}
+
+ /* ---------- Owner ---------- */
+ if(a==='setOwnerPin'){if(setting_('ownerPinHash'))return err_('PIN আগেই সেট করা আছে');
+  if(String(b.pin||'').length<6)return err_('PIN কমপক্ষে ৬ সংখ্যা দিন');
+  var salt=Utilities.getUuid();setSetting_('ownerSalt',salt);setSetting_('ownerPinHash',hash_(salt,b.pin));
+  return json_({ok:true});}
+ if(['ownerData','assign','ownerStatusChange','setRates','registerRider','resetRiderPin','toggleRider','payout'].indexOf(a)>=0){
+  if(!ownerOk_(b.pin))return err_('মালিক PIN ঠিক নয়');
+  if(a==='assign'){var ap=rows_('Parcels').filter(function(x){return String(x.id)===String(b.parcelId);})[0];
+   if(!ap)return err_('পার্সেল পাওয়া যায়নি');
+   setCell_('Parcels',ap._row,'riderId',String(b.riderId||''));
+   setCell_('Parcels',ap._row,'riderRate',Number(b.riderRate)||0);}
+  if(a==='ownerStatusChange'){var op=rows_('Parcels').filter(function(x){return String(x.id)===String(b.parcelId);})[0];
+   if(!op)return err_('পার্সেল পাওয়া যায়নি');
+   if(STATUSES.indexOf(b.status)<0)return err_('অবস্থা ঠিক নয়');
+   setStatus_(op,b.status,'owner');}
+  if(a==='setRates'){var nr={};Object.keys(DEFAULT_RATES).forEach(function(k){nr[k]=Math.max(0,Number(b.rates[k])||0);});
+   setSetting_('rates',JSON.stringify(nr));}
+  if(a==='registerRider'){var g=String(b.gmail||'').trim().toLowerCase();
+   if(!/^[^@\s]+@gmail\.com$/.test(g))return err_('সঠিক Gmail দিন');
+   if(String(b.pin2||'').length<4)return err_('Rider PIN কমপক্ষে ৪ সংখ্যা দিন');
+   if(riderByGmail_(g))return err_('এই Gmail আগেই register করা আছে');
+   var rs=Utilities.getUuid();
+   sheet_('Riders').appendRow([Utilities.getUuid(),String(b.name||''),g,String(b.phone||''),
+    hash_(rs,b.pin2),rs,'yes','','','',now_()]);}
+  if(a==='resetRiderPin'){var rr=rows_('Riders').filter(function(x){return String(x.id)===String(b.riderId);})[0];
+   if(!rr)return err_('Rider পাওয়া যায়নি');
+   if(String(b.pin2||'').length<4)return err_('PIN কমপক্ষে ৪ সংখ্যা দিন');
+   var ns=Utilities.getUuid();setCell_('Riders',rr._row,'salt',ns);setCell_('Riders',rr._row,'pinHash',hash_(ns,b.pin2));}
+  if(a==='toggleRider'){var tr=rows_('Riders').filter(function(x){return String(x.id)===String(b.riderId);})[0];
+   if(tr)setCell_('Riders',tr._row,'active',String(tr.active)==='yes'?'no':'yes');}
+  if(a==='payout'){if(!(Number(b.amount)>0))return err_('টাকার পরিমাণ ঠিক নয়');
+   sheet_('Payouts').appendRow([Utilities.getUuid(),String(b.riderId),Number(b.amount),now_(),String(b.note||'')]);}
+  var parcels=rows_('Parcels').map(function(x){var o=parcelOut_(x,true);o.events=eventsFor_(x.id);return o;}).reverse();
+  var riders=rows_('Riders').map(function(r){var o=riderOut_(r);o.earnings=earnings_(r.id);return o;});
+  var codPending=parcels.filter(function(p){return p.status!=='ডেলিভারি হয়েছে'&&p.status!=='বাতিল'&&p.status!=='ফেরত এসেছে';})
+   .reduce(function(s,p){return s+p.cod;},0);
+  var codCollected=parcels.filter(function(p){return p.status==='ডেলিভারি হয়েছে';})
+   .reduce(function(s,p){return s+p.cod;},0);
+  return json_({ok:true,parcels:parcels,riders:riders,rates:rates_(),areas:AREAS,
+   codPending:codPending,codCollected:codCollected});}
+ return err_('Unknown action');
+ }catch(err){return err_(String(err));}finally{lock.releaseLock();}}

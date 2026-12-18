@@ -1,0 +1,92 @@
+<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Bho Bho — মালিক</title>
+<link rel="icon" href="icon-192.png">
+<link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css"></head><body>
+<header><img src="logo.png" alt="Bho Bho"><h1>Bho Bho</h1><div class="sub">মালিক প্যানেল — এই লিংক কাউকে দেবেন না</div></header>
+<main>
+<section class="screen on" id="login"><div class="card"><h2 id="loginTitle">মালিক PIN দিন</h2><div id="loginMsg"></div>
+<label>PIN (কমপক্ষে ৬ সংখ্যা)</label><input id="pin" type="password" inputmode="numeric">
+<button onclick="login()">ঢুকুন</button>
+<p class="muted" id="pinNote"></p></div></section>
+
+<section class="screen" id="dash"><div id="dashMsg"></div><div class="card"><h2>হিসাব</h2><div id="summary"></div>
+<button class="gold" onclick="refresh()">🔄 নতুন তথ্য আনুন</button></div>
+<div class="card"><h2>View দেখুন</h2>
+<button class="small" onclick="window.open('index.html','_blank')">👤 Customer view</button>
+<button class="small" onclick="window.open('rider.html','_blank')">🛵 Rider view</button></div>
+<h2>সব বুকিং</h2><div id="parcelList"></div></section>
+
+<section class="screen" id="riders"><div id="riderMsg"></div>
+<div class="card"><h2>নতুন Rider register</h2>
+<label>নাম</label><input id="rName"><label>Gmail</label><input id="rGmail" type="email">
+<label>মোবাইল</label><input id="rPhone" inputmode="tel">
+<label>গোপন PIN (rider-কে জানিয়ে দেবেন)</label><input id="rPin" inputmode="numeric">
+<button onclick="registerRider()">Register করুন</button></div>
+<h2>Rider তালিকা ও live location</h2><div id="riderList"></div></section>
+
+<section class="screen" id="rates"><div class="card"><h2>চার্জের রেট (প্রথম ১ কেজি)</h2><div id="rateMsg"></div>
+<div id="rateForm"></div><button onclick="saveRates()">রেট সেভ করুন</button></div></section>
+</main>
+<nav id="nav" style="display:none"><button data-s="dash" class="on" onclick="show('dash')">📦 বুকিং</button>
+<button data-s="riders" onclick="show('riders')">🛵 Rider</button>
+<button data-s="rates" onclick="show('rates')">💰 রেট</button>
+<button onclick="sessionStorage.removeItem('bb_owner');location.reload()">🚪 বের হোন</button></nav>
+<script src="config.js"></script><script src="common.js"></script><script>
+let pin='',data=null,pinSet=true;
+const statuses=['বুকিং হয়েছে','পিকআপ হয়েছে','হাবে আছে','ডেলিভারিতে বের হয়েছে','ডেলিভারি হয়েছে','ফেরত এসেছে','বাতিল'];
+apiGet('ownerStatus').then(d=>{pinSet=d.pinSet;
+ if(!pinSet){$('#loginTitle').textContent='প্রথমবার: নিজের গোপন PIN সেট করুন';
+ $('#pinNote').textContent='এই PIN মনে রাখুন — এটা দিয়েই মালিক প্যানেলে ঢুকবেন।';}}).catch(()=>{});
+async function login(){pin=$('#pin').value;try{
+ if(!pinSet){await api({action:'setOwnerPin',pin});pinSet=true;}
+ const d=await api({action:'ownerData',pin});
+ sessionStorage.setItem('bb_owner',pin);render(d);$('#nav').style.display='flex';show('dash');}
+ catch(e){msg($('#loginMsg'),e.message,true);}}
+async function refresh(){try{render(await api({action:'ownerData',pin}));}catch(e){msg($('#dashMsg'),e.message,true);}}
+async function act(body,el){try{render(await api({pin,...body}));msg(el,'✅ হয়ে গেছে');}
+ catch(e){msg(el,e.message,true);}}
+function render(d){data=d;
+ $('#summary').innerHTML=`<div class="row"><span>মোট বুকিং</span><b>${d.parcels.length}</b></div>
+ <div class="row"><span>COD তোলা বাকি</span><b>${money(d.codPending)}</b></div>
+ <div class="row"><span>COD তোলা হয়েছে</span><b>${money(d.codCollected)}</b></div>
+ <div class="row"><span>Rider</span><b>${d.riders.length} জন</b></div>`;
+ $('#parcelList').innerHTML=d.parcels.map(p=>`<div class="card"><div class="big">${esc(p.code)}</div>
+ <div class="row"><span>${esc(p.created)}</span><b>${esc(p.status)}</b></div>
+ <div class="row"><span>${esc(p.areaName)} • ${p.weight} কেজি</span><span>মোট ${money(p.total)} (COD ${money(p.cod)})</span></div>
+ <p><b>পাঠিয়েছেন:</b> ${esc(p.senderName)} • <a href="tel:${esc(p.senderPhone)}">${esc(p.senderPhone)}</a><br>${esc(p.senderAddress)}
+ ${p.pickupLat?`<br><a target="_blank" href="${mapsLink(p.pickupLat,p.pickupLng)}">📍 পিকআপ location</a>`:''}</p>
+ <p><b>পাবেন:</b> ${esc(p.receiverName)} • <a href="tel:${esc(p.receiverPhone)}">${esc(p.receiverPhone)}</a><br>${esc(p.receiverAddress)}
+ ${p.deliveryLat?`<br><a target="_blank" href="${mapsLink(p.deliveryLat,p.deliveryLng)}">📍 ডেলিভারি location</a>`:''}</p>
+ ${p.item?`<p>জিনিস: ${esc(p.item)}</p>`:''}
+ <label>Rider বেছে নিন</label><select id="rider-${p.id}"><option value="">— কেউ না —</option>
+ ${d.riders.filter(r=>r.active==='yes').map(r=>`<option value="${r.id}" ${r.id===p.riderId?'selected':''}>${esc(r.name)}</option>`).join('')}</select>
+ <label>এই অর্ডারে rider পাবে (৳)</label><input id="rate-${p.id}" type="number" min="0" value="${p.riderRate||''}" placeholder="যেমন ৬০">
+ <button class="small" onclick="assign('${p.id}')">Rider + টাকা সেট করুন</button>
+ <label>অবস্থা বদলান</label><select id="st-${p.id}">${statuses.map(s=>`<option ${s===p.status?'selected':''}>${s}</option>`).join('')}</select>
+ <button class="small gold" onclick="act({action:'ownerStatusChange',parcelId:'${p.id}',status:document.getElementById('st-${p.id}').value},$('#dashMsg'))">অবস্থা সেভ</button>
+ </div>`).join('')||'<div class="card">কোনো বুকিং নেই</div>';
+ $('#riderList').innerHTML=d.riders.map(r=>`<div class="card"><div class="big">${esc(r.name)}</div>
+ <div class="row"><span>${esc(r.gmail)}</span><span>${r.active==='yes'?'✅ চালু':'⛔ বন্ধ'}</span></div>
+ <div class="row"><span>মোট আয় ${money(r.earnings.earned)} • পেয়েছে ${money(r.earnings.paid)}</span><b>পাওনা ${money(r.earnings.balance)}</b></div>
+ ${r.lat?`<p>📍 শেষ location: ${esc(r.locUpdated)} — <a target="_blank" href="${mapsLink(r.lat,r.lng)}">ম্যাপে দেখুন</a></p>${mapEmbed(r.lat,r.lng)}`
+ :'<p class="muted">এখনো live location আসেনি (rider অ্যাপ খুলে location চালু করলে আসবে)</p>'}
+ <label>Rider-কে টাকা দিন (৳)</label><input id="pay-${r.id}" type="number" min="0">
+ <button class="small" onclick="act({action:'payout',riderId:'${r.id}',amount:+document.getElementById('pay-${r.id}').value},$('#riderMsg'))">টাকা দেওয়া হলো</button>
+ <label>নতুন PIN</label><input id="np-${r.id}" inputmode="numeric">
+ <button class="small" onclick="act({action:'resetRiderPin',riderId:'${r.id}',pin2:document.getElementById('np-${r.id}').value},$('#riderMsg'))">PIN বদলান</button>
+ <button class="small gold" onclick="act({action:'toggleRider',riderId:'${r.id}'},$('#riderMsg'))">${r.active==='yes'?'বন্ধ করুন':'চালু করুন'}</button>
+ </div>`).join('')||'<div class="card">কোনো rider নেই</div>';
+ const labels={titas:'তিতাস/দাউদকান্দি',cumilla:'কুমিল্লা',dhaka:'ঢাকা',outside:'ঢাকার বাইরে',extraKg:'অতিরিক্ত প্রতি কেজি',codPercent:'COD ফি (%)'};
+ $('#rateForm').innerHTML=Object.keys(labels).map(k=>
+ `<label>${labels[k]}</label><input id="rate-${k}" type="number" min="0" value="${d.rates[k]}">`).join('');}
+function assign(id){act({action:'assign',parcelId:id,riderId:document.getElementById('rider-'+id).value,
+ riderRate:+document.getElementById('rate-'+id).value||0},$('#dashMsg'));}
+function registerRider(){act({action:'registerRider',name:$('#rName').value,gmail:$('#rGmail').value,
+ phone:$('#rPhone').value,pin2:$('#rPin').value},$('#riderMsg'));}
+function saveRates(){const rates={};['titas','cumilla','dhaka','outside','extraKg','codPercent']
+ .forEach(k=>rates[k]=+document.getElementById('rate-'+k).value||0);
+ act({action:'setRates',rates},$('#rateMsg'));}
+const saved=sessionStorage.getItem('bb_owner');
+if(saved){pin=saved;api({action:'ownerData',pin}).then(d=>{render(d);$('#nav').style.display='flex';show('dash');}).catch(()=>{});}
+</script></body></html>

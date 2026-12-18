@@ -1,0 +1,73 @@
+<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Bho Bho Rider</title>
+<link rel="icon" href="icon-192.png">
+<link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css"></head><body>
+<header><img src="logo-rider.png" alt="Bho Bho Rider"><h1>Bho Bho Rider</h1>
+<div class="sub">রাইডার অ্যাপ — মালিক register করলে Gmail + গোপন PIN দিয়ে ঢুকুন</div></header>
+<main>
+<section class="screen on" id="login"><div class="card"><h2>রাইডার লগইন</h2><div id="loginMsg"></div>
+<label>Gmail</label><input id="gmail" type="email" autocomplete="username">
+<label>গোপন PIN</label><input id="pin" type="password" inputmode="numeric">
+<button onclick="login()">লগইন করুন</button></div></section>
+
+<section class="screen" id="orders"><div id="orderMsg"></div>
+<div class="card"><h2 id="hello">আমার অর্ডার</h2>
+<p class="muted">Live location শুধু এই অ্যাপ খোলা থাকলেই যাবে। ডেলিভারির সময় অ্যাপ খোলা রাখুন।</p>
+<button class="gold" id="locBtn" onclick="toggleLoc()">📍 Live location চালু করুন</button>
+<div id="locState" class="muted"></div></div><div id="orderList"></div></section>
+
+<section class="screen" id="earn"><div class="card"><h2>আমার আয়</h2><div id="earnOut"></div></div></section>
+</main>
+<nav id="nav" style="display:none"><button data-s="orders" class="on" onclick="show('orders')">📦 অর্ডার</button>
+<button data-s="earn" onclick="show('earn')">💰 আয়</button>
+<button onclick="logout()">🚪 বের হোন</button></nav>
+<script src="config.js"></script><script src="common.js"></script><script>
+let cred=null,watchId=null,lastSent=0;
+const statuses=['পিকআপ হয়েছে','হাবে আছে','ডেলিভারিতে বের হয়েছে','ডেলিভারি হয়েছে','ফেরত এসেছে'];
+async function login(){try{cred={gmail:$('#gmail').value.trim(),pin:$('#pin').value};
+ const d=await api({action:'riderLogin',...cred});
+ sessionStorage.setItem('bb_rider',JSON.stringify(cred));render(d);
+ $('#nav').style.display='flex';show('orders');}
+ catch(e){cred=null;msg($('#loginMsg'),e.message,true);}}
+function logout(){stopLoc();sessionStorage.removeItem('bb_rider');location.reload();}
+async function refresh(){const d=await api({action:'riderData',...cred});render(d);}
+function render(d){$('#hello').textContent='আসসালামু আলাইকুম, '+d.rider.name;
+ const active=d.parcels.filter(p=>!['ডেলিভারি হয়েছে','ফেরত এসেছে','বাতিল'].includes(p.status));
+ const done=d.parcels.filter(p=>!active.includes(p));
+ $('#orderList').innerHTML='<h2>চলমান অর্ডার ('+active.length+')</h2>'+(active.map(card).join('')||'<div class="card">কোনো অর্ডার নেই</div>')
+  +'<h2>শেষ হওয়া অর্ডার</h2>'+done.map(card).join('');
+ const e=d.earnings;$('#earnOut').innerHTML=
+ `<div class="row"><span>মোট আয়</span><b>${money(e.earned)}</b></div>
+  <div class="row"><span>পেয়েছেন</span><span>${money(e.paid)}</span></div>
+  <div class="row"><span>ব্যালেন্স (পাওনা)</span><b class="big">${money(e.balance)}</b></div>
+  <h3>প্রতি অর্ডারের আয়</h3>`+(e.history.map(h=>
+  `<div class="row"><span>${esc(h.code)} • ${esc(h.areaName)}</span><b>${money(h.amount)}</b></div>`).join('')
+  ||'<p class="muted">ডেলিভারি শেষ হলে প্রতি অর্ডারের টাকা এখানে জমা হবে</p>');}
+function card(p){return `<div class="card"><div class="big">${esc(p.code)}</div>
+ <div class="row"><span>অবস্থা</span><b>${esc(p.status)}</b></div>
+ <div class="row"><span>এলাকা / ওজন</span><span>${esc(p.areaName)} • ${p.weight} কেজি</span></div>
+ <div class="row"><span>এই অর্ডারে পাবেন</span><b>${money(p.riderRate)}</b></div>
+ <div class="row"><span>কাস্টমারের থেকে তুলবেন</span><b>${money(p.total)}</b></div>
+ <p><b>পিকআপ:</b> ${esc(p.senderName)} • <a href="tel:${esc(p.senderPhone)}">${esc(p.senderPhone)}</a><br>${esc(p.senderAddress)}
+ ${p.pickupLat?`<br><a target="_blank" href="${mapsLink(p.pickupLat,p.pickupLng)}">📍 পিকআপ location ম্যাপে</a>`:''}</p>
+ <p><b>ডেলিভারি:</b> ${esc(p.receiverName)} • <a href="tel:${esc(p.receiverPhone)}">${esc(p.receiverPhone)}</a><br>${esc(p.receiverAddress)}
+ ${p.deliveryLat?`<br><a target="_blank" href="${mapsLink(p.deliveryLat,p.deliveryLng)}">📍 ডেলিভারি location ম্যাপে</a>`:''}</p>
+ ${p.item?`<p>জিনিস: ${esc(p.item)}</p>`:''}${p.note?`<p>নোট: ${esc(p.note)}</p>`:''}
+ ${statuses.map(s=>`<button class="small" onclick="setStatus('${p.id}','${s}')">${s}</button>`).join('')}</div>`;}
+async function setStatus(id,status){try{const d=await api({action:'riderStatus',...cred,parcelId:id,status});
+ render(d);msg($('#orderMsg'),'✅ অবস্থা বদলানো হয়েছে: '+status);}catch(e){msg($('#orderMsg'),e.message,true);}}
+function toggleLoc(){watchId?stopLoc():startLoc();}
+function startLoc(){if(!navigator.geolocation)return msg($('#orderMsg'),'Location পাওয়া যাচ্ছে না',true);
+ watchId=navigator.geolocation.watchPosition(async pos=>{const now=Date.now();
+  $('#locState').textContent='📍 Live location যাচ্ছে… '+new Date().toLocaleTimeString();
+  if(now-lastSent<20000)return;lastSent=now;
+  try{await api({action:'riderLocation',...cred,lat:pos.coords.latitude,lng:pos.coords.longitude});}catch(e){}},
+  ()=>msg($('#orderMsg'),'Location অনুমতি দেওয়া হয়নি',true),{enableHighAccuracy:true});
+ $('#locBtn').textContent='⏹️ Live location বন্ধ করুন';}
+function stopLoc(){if(watchId)navigator.geolocation.clearWatch(watchId);watchId=null;
+ const b=$('#locBtn');if(b)b.textContent='📍 Live location চালু করুন';
+ const s=$('#locState');if(s)s.textContent='Live location বন্ধ';}
+const saved=sessionStorage.getItem('bb_rider');
+if(saved){cred=JSON.parse(saved);refresh().then(()=>{$('#nav').style.display='flex';show('orders');}).catch(()=>{});}
+</script></body></html>

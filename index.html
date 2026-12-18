@@ -1,0 +1,78 @@
+<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Bho Bho</title>
+<link rel="icon" href="icon-192.png"><link rel="manifest" href="manifest.json">
+<link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css"></head><body>
+<header><img src="logo.png" alt="Bho Bho"><h1>Bho Bho</h1>
+<div class="sub">তিতাস • দাউদকান্দি • কুমিল্লা — পার্সেল পৌঁছে দিই যত্নে</div></header>
+<main>
+<section class="screen on" id="home"><div class="card"><h2>পার্সেল ট্র্যাক করুন</h2>
+<label>ট্র্যাকিং নম্বর</label><input id="trackCode" placeholder="BB-XXXXXXXX">
+<button onclick="track()">ট্র্যাক করুন</button><div id="trackOut"></div></div>
+<div class="card"><h2>ডেলিভারি চার্জ (প্রথম ১ কেজি)</h2><div id="rateList">লোড হচ্ছে…</div>
+<p class="muted">এর বেশি ওজনে প্রতি কেজি অতিরিক্ত চার্জ যোগ হবে। ক্যাশ অন ডেলিভারিতে ১% ফি।</p></div></section>
+
+<section class="screen" id="book"><div class="card"><h2>পার্সেল বুকিং</h2><div id="bookMsg"></div>
+<h3>যিনি পাঠাচ্ছেন</h3>
+<label>নাম</label><input id="senderName"><label>মোবাইল</label><input id="senderPhone" inputmode="tel">
+<label>ঠিকানা (পিকআপ)</label><textarea id="senderAddress"></textarea>
+<button class="gold" onclick="pinLoc('pickup')">📍 আমার পিকআপ location দিন</button><div id="pickupLoc" class="muted"></div>
+<h3>যিনি পাবেন</h3>
+<label>নাম</label><input id="receiverName"><label>মোবাইল</label><input id="receiverPhone" inputmode="tel">
+<label>ঠিকানা (ডেলিভারি)</label><textarea id="receiverAddress"></textarea>
+<button class="gold" onclick="pinLoc('delivery')">📍 ডেলিভারি location দিন</button><div id="deliveryLoc" class="muted"></div>
+<label>এলাকা</label><select id="area"><option value="titas">তিতাস/দাউদকান্দি</option>
+<option value="cumilla">কুমিল্লা</option><option value="dhaka">ঢাকা</option><option value="outside">ঢাকার বাইরে</option></select>
+<label>ওজন (কেজি)</label><input id="weight" type="number" min="0.1" step="0.1" value="1">
+<label>কী জিনিস</label><input id="item"><label>ক্যাশ অন ডেলিভারি (৳, না থাকলে ০)</label>
+<input id="cod" type="number" min="0" value="0"><label>নোট (ঐচ্ছিক)</label><textarea id="note"></textarea>
+<button onclick="book()">বুকিং করুন</button></div></section>
+
+<section class="screen" id="calc"><div class="card"><h2>চার্জ হিসাব</h2>
+<label>এলাকা</label><select id="cArea"><option value="titas">তিতাস/দাউদকান্দি</option>
+<option value="cumilla">কুমিল্লা</option><option value="dhaka">ঢাকা</option><option value="outside">ঢাকার বাইরে</option></select>
+<label>ওজন (কেজি)</label><input id="cWeight" type="number" min="0.1" step="0.1" value="1">
+<label>ক্যাশ অন ডেলিভারি (৳)</label><input id="cCod" type="number" min="0" value="0">
+<button onclick="calc()">হিসাব করুন</button><div id="calcOut"></div></div></section>
+</main>
+<nav><button data-s="home" class="on" onclick="show('home')">🏠 হোম</button>
+<button data-s="book" onclick="show('book')">📦 বুকিং</button>
+<button data-s="calc" onclick="show('calc')">🧮 চার্জ</button></nav>
+<script src="config.js"></script><script src="common.js"></script><script>
+let rates={titas:50,cumilla:80,dhaka:130,outside:150,extraKg:30,codPercent:1},loc={};
+const areaNames={titas:'তিতাস/দাউদকান্দি',cumilla:'কুমিল্লা',dhaka:'ঢাকা',outside:'ঢাকার বাইরে'};
+function renderRates(){$('#rateList').innerHTML=Object.keys(areaNames).map(k=>
+ `<div class="row"><span>${areaNames[k]}</span><b>${money(rates[k])}</b></div>`).join('');}
+renderRates();
+apiGet('rates').then(d=>{if(d.ok){rates=d.rates;renderRates();}}).catch(()=>{});
+function pinLoc(kind){getLocation((lat,lng)=>{loc[kind]={lat,lng};
+ $('#'+kind+'Loc').innerHTML=`✅ Location সেট হয়েছে — <a target="_blank" href="${mapsLink(lat,lng)}">ম্যাপে দেখুন</a>`;},
+ e=>{$('#'+kind+'Loc').textContent='⚠️ '+e;});}
+function calcCharge(area,w,cod){const charge=rates[area]+Math.max(0,Math.ceil(w)-1)*rates.extraKg;
+ const fee=Math.round(cod*rates.codPercent/100);return{charge,fee,total:charge+fee+cod};}
+function calc(){const c=calcCharge($('#cArea').value,+$('#cWeight').value||1,+$('#cCod').value||0);
+ $('#calcOut').innerHTML=`<div class="row"><span>ডেলিভারি চার্জ</span><b>${money(c.charge)}</b></div>
+ <div class="row"><span>COD ফি</span><b>${money(c.fee)}</b></div>
+ <div class="row"><span>ডেলিভারিতে মোট তুলতে হবে</span><b class="big">${money(c.total)}</b></div>`;}
+async function book(){try{const b={action:'book'};
+ ['senderName','senderPhone','senderAddress','receiverName','receiverPhone','receiverAddress','area','item','note']
+ .forEach(k=>b[k]=$('#'+k).value.trim());
+ b.weight=+$('#weight').value||1;b.cod=+$('#cod').value||0;
+ if(loc.pickup){b.pickupLat=loc.pickup.lat;b.pickupLng=loc.pickup.lng;}
+ if(loc.delivery){b.deliveryLat=loc.delivery.lat;b.deliveryLng=loc.delivery.lng;}
+ const d=await api(b);
+ $('#bookMsg').innerHTML=`<div class="msg">✅ বুকিং হয়েছে!<br>ট্র্যাকিং নম্বর: <span class="big">${esc(d.code)}</span><br>
+ ডেলিভারি চার্জ ${money(d.charge)} + COD ফি ${money(d.codFee)} — ডেলিভারিতে মোট ${money(d.total)}<br>
+ <span class="muted">নম্বরটা লিখে রাখুন, এটা দিয়ে ট্র্যাক করা যাবে।</span></div>`;
+ window.scrollTo(0,0);}catch(e){msg($('#bookMsg'),e.message,true);}}
+async function track(){const out=$('#trackOut');try{const d=await api({action:'track',code:$('#trackCode').value});
+ const p=d.parcel;out.innerHTML=`<div class="card"><div class="big">${esc(p.code)}</div>
+ <div class="row"><span>অবস্থা</span><b>${esc(p.status)}</b></div>
+ <div class="row"><span>এলাকা</span><span>${esc(p.areaName)}</span></div>
+ <div class="row"><span>পাবেন</span><span>${esc(p.receiverName)}</span></div>
+ <div class="row"><span>ডেলিভারিতে দিতে হবে</span><b>${money(p.total)}</b></div>
+ ${p.riderName?`<div class="row"><span>রাইডার</span><span>${esc(p.riderName)} ${p.riderPhone?`• <a href="tel:${esc(p.riderPhone)}">কল করুন</a>`:''}</span></div>`:''}
+ ${p.riderLat?`<p>রাইডারের location (${esc(p.riderLocUpdated)}):</p>${mapEmbed(p.riderLat,p.riderLng)}`:''}
+ <ul class="timeline">${p.events.map(e=>`<li><b>${esc(e.status)}</b><br><span class="muted">${esc(e.time)}</span></li>`).join('')}</ul></div>`;}
+ catch(e){msg(out,e.message,true);}}
+</script></body></html>
